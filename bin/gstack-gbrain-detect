@@ -18,13 +18,15 @@
  *     "gstack_brain_sync_mode": "off"|"artifacts-only"|"full",
  *     "gstack_brain_git": true|false,
  *     "gstack_artifacts_remote": "https://..." | "",
- *     "gbrain_local_status": "ok"|"no-cli"|"missing-config"|"broken-config"|"broken-db"
+ *     "gbrain_local_status": "ok"|"no-cli"|"missing-config"|"broken-config"|"broken-db",
+ *     "gbrain_pooler_mode": "transaction"|"session"|"unknown"|null
  *   }
  *
  * Backward compatibility (per plan codex #5): the 9 pre-existing fields stay
- * identical in name + type + value semantics. One new field added:
- * gbrain_local_status. Key order may differ from the bash version's `jq -n`
- * output — downstream parsers must not depend on key order (none currently do).
+ * identical in name + type + value semantics. Two additive fields are present:
+ * gbrain_local_status and gbrain_pooler_mode. Key order may differ from the
+ * bash version's `jq -n` output — downstream parsers must not depend on key
+ * order (none currently do).
  *
  * Env:
  *   GSTACK_HOME      — override ~/.gstack for state lookups (used by tests).
@@ -42,6 +44,7 @@ import {
   resolveGbrainBin,
   readGbrainVersion,
 } from "../lib/gbrain-local-status";
+import { detectSupabasePoolMode } from "../lib/gbrain-exec";
 
 const STATE_DIR = process.env.GSTACK_HOME || join(userHome(), ".gstack");
 const SCRIPT_DIR = __dirname;
@@ -96,6 +99,17 @@ function detectConfig(): { exists: boolean; engine: "pglite" | "postgres" | null
     return { exists: true, engine: parsed.engine };
   }
   return { exists: true, engine: null };
+}
+
+// --- pooler mode detection (#1435) ---
+//
+// Reads DATABASE_URL + persisted Supabase pool_mode from ~/.gbrain/config.json.
+// URL shape alone does not distinguish session vs transaction poolers, so we
+// surface "unknown" until setup persists the real pool_mode.
+function detectPoolerMode(): "transaction" | "session" | "unknown" | null {
+  const parsed = tryReadJSON(GBRAIN_CONFIG) as { database_url?: string; pool_mode?: string } | null;
+  if (!parsed?.database_url) return null;
+  return detectSupabasePoolMode(parsed.database_url, parsed.pool_mode);
 }
 
 // --- gbrain doctor health (any nonzero exit or non-"ok"/"warnings" status → false) ---
@@ -215,6 +229,7 @@ function main(): void {
     gstack_brain_git: detectBrainGit(),
     gstack_artifacts_remote: detectArtifactsRemote(),
     gbrain_local_status: localEngineStatus({ noCache }),
+    gbrain_pooler_mode: detectPoolerMode(),
   };
 
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");

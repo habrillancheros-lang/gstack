@@ -15,7 +15,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { buildGbrainEnv } from "../lib/gbrain-exec";
+import { buildGbrainEnv, detectSupabasePoolMode } from "../lib/gbrain-exec";
 
 describe("buildGbrainEnv", () => {
   let home: string;
@@ -116,5 +116,90 @@ describe("buildGbrainEnv", () => {
     const baseEnv = { HOME: home, DATABASE_URL: "postgresql://gbrain/db" };
     const result = buildGbrainEnv({ baseEnv });
     expect(result.DATABASE_URL).toBe("postgresql://gbrain/db");
+  });
+
+  // --- GBRAIN_PREPARE auto-detection (#1435) ---
+
+  it("sets GBRAIN_PREPARE=true when config persists pool_mode=transaction for a pooled URL", () => {
+    const poolerUrl = "postgresql://postgres.abc:pw@aws-0-us-east-1.pooler.supabase.com:6543/postgres";
+    writeFileSync(join(gbrainHome, "config.json"), JSON.stringify({ database_url: poolerUrl, pool_mode: "transaction" }));
+    const baseEnv = { HOME: home };
+    const result = buildGbrainEnv({ baseEnv });
+    expect(result.DATABASE_URL).toBe(poolerUrl);
+    expect(result.GBRAIN_PREPARE).toBe("true");
+  });
+
+  it("does not set GBRAIN_PREPARE when config persists pool_mode=session for the same pooled URL", () => {
+    const sessionUrl = "postgresql://postgres.abc:pw@aws-0-us-east-1.pooler.supabase.com:6543/postgres";
+    writeFileSync(join(gbrainHome, "config.json"), JSON.stringify({ database_url: sessionUrl, pool_mode: "session" }));
+    const baseEnv = { HOME: home };
+    const result = buildGbrainEnv({ baseEnv });
+    expect(result.GBRAIN_PREPARE).toBeUndefined();
+  });
+
+  it("does not set GBRAIN_PREPARE when a pooled URL has no persisted pool_mode yet", () => {
+    writeFileSync(
+      join(gbrainHome, "config.json"),
+      JSON.stringify({ database_url: "postgresql://postgres.abc:pw@aws-0-us-east-1.pooler.supabase.com:6543/postgres" }),
+    );
+    const baseEnv = { HOME: home };
+    const result = buildGbrainEnv({ baseEnv });
+    expect(result.GBRAIN_PREPARE).toBeUndefined();
+  });
+
+  it("respects caller's explicit GBRAIN_PREPARE=false (opt-out)", () => {
+    const poolerUrl = "postgresql://postgres.abc:pw@aws-0-us-east-1.pooler.supabase.com:6543/postgres";
+    writeFileSync(join(gbrainHome, "config.json"), JSON.stringify({ database_url: poolerUrl, pool_mode: "transaction" }));
+    const baseEnv = { HOME: home, GBRAIN_PREPARE: "false" };
+    const result = buildGbrainEnv({ baseEnv });
+    expect(result.GBRAIN_PREPARE).toBe("false");
+  });
+
+  it("sets GBRAIN_PREPARE even when caller DATABASE_URL already matches config and pool_mode=transaction", () => {
+    const poolerUrl = "postgresql://postgres.abc:pw@aws-0-us-east-1.pooler.supabase.com:6543/postgres";
+    writeFileSync(join(gbrainHome, "config.json"), JSON.stringify({ database_url: poolerUrl, pool_mode: "transaction" }));
+    const baseEnv = { HOME: home, DATABASE_URL: poolerUrl };
+    const result = buildGbrainEnv({ baseEnv });
+    expect(result.GBRAIN_PREPARE).toBe("true");
+  });
+});
+
+describe("detectSupabasePoolMode", () => {
+  it("returns transaction when pool_mode=transaction is persisted for a pooled URL", () => {
+    expect(
+      detectSupabasePoolMode(
+        "postgresql://postgres.abc:pw@aws-0-us-east-1.pooler.supabase.com:6543/postgres",
+        "transaction",
+      ),
+    ).toBe("transaction");
+  });
+
+  it("returns session when pool_mode=session is persisted for a 6543 pooled URL", () => {
+    expect(
+      detectSupabasePoolMode(
+        "postgresql://postgres.abc:pw@aws-0-us-east-1.pooler.supabase.com:6543/postgres",
+        "session",
+      ),
+    ).toBe("session");
+  });
+
+  it("returns unknown for pooled URLs without persisted mode metadata", () => {
+    expect(
+      detectSupabasePoolMode("postgresql://postgres.abc:pw@aws-0-us-east-1.pooler.supabase.com:6543/postgres"),
+    ).toBe("unknown");
+  });
+
+  it("returns null for non-pooler URLs", () => {
+    expect(detectSupabasePoolMode("postgresql://gbrain/db")).toBeNull();
+  });
+
+  it("returns null for unparseable URLs", () => {
+    expect(detectSupabasePoolMode("not-a-url")).toBeNull();
+  });
+
+  it("handles postgres:// scheme (without 'ql')", () => {
+    expect(
+      detectSupabasePoolMode("postgres://postgres.abc:pw@aws-0-us-east-1.pooler.supabase.com:6543/postgres"),
+    ).toBe("unknown");
   });
 });
